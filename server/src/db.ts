@@ -113,6 +113,14 @@ export function initSchema(): void {
     );
     CREATE INDEX IF NOT EXISTS ix_agg_level ON fact_agg(level, date);
 
+    -- Позиции, убранные из отчётов по срокам годности. В общей аналитике
+    -- (дашборд, каталог, недельные и месячные отчёты) они остаются: список
+    -- влияет только на «Сроки годности» и «Годен до». См. exclusions.ts.
+    CREATE TABLE IF NOT EXISTS excluded_position (
+      position_id TEXT PRIMARY KEY,
+      at          TEXT NOT NULL          -- когда исключили, ISO
+    );
+
     -- Журнал обращений к источнику 1С.
     CREATE TABLE IF NOT EXISTS sync_log (
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -157,6 +165,7 @@ export function initSchema(): void {
     CREATE INDEX IF NOT EXISTS ix_batch_date     ON batch(date);
     CREATE INDEX IF NOT EXISTS ix_batch_date_pos ON batch(date, position_id);
     CREATE INDEX IF NOT EXISTS ix_batch_date_exp ON batch(date, best_before);
+    CREATE INDEX IF NOT EXISTS ix_batch_date_mfd ON batch(date, manufactured);
     CREATE INDEX IF NOT EXISTS ix_position_tg    ON position(tip, grp);
   `);
 

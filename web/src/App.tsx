@@ -10,6 +10,7 @@ const NAV = [
   { to: "/catalog", label: "Каталог", icon: "▤" },
   { to: "/reports", label: "Отчёты", icon: "▧" },
   { to: "/expiry", label: "Сроки годности", icon: "⏱" },
+  { to: "/shelf", label: "Годен до", icon: "▥" },
   { to: "/settings", label: "Настройки", icon: "⚙" },
 ];
 

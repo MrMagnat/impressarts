@@ -2,6 +2,7 @@ import { db, currentDate } from "./db.js";
 import { round, monthKey, byTipOrder, tipRank } from "./util.js";
 import { cached } from "./cache.js";
 import { prevDate, priorDates, expiryBuckets } from "./analytics.js";
+import { notExcludedSql, exclusionCount } from "./exclusions.js";
 import {
   aggAt,
   totalAt as aggTotalAt,
@@ -415,6 +416,10 @@ function buildExpiryReport(p: ExpiryParams = {}) {
     batchBind.within = p.withinDays;
   }
 
+  // Позиции, убранные из отчётов по срокам в Настройках. В общей аналитике
+  // они остаются, здесь их не должно быть ни в списке, ни в итогах.
+  batchWhere.push(notExcludedSql());
+
   const where: string[] = ["b.date = @cur", ...batchWhere];
   const bind: Record<string, any> = { ...batchBind, limit };
   if (p.tip) {
@@ -498,7 +503,8 @@ function buildExpiryReport(p: ExpiryParams = {}) {
       sort,
       dir: dir.toLowerCase() as "asc" | "desc",
     },
-    buckets: expiryBuckets(p.tip ? { tip: p.tip } : {}),
+    excluded: exclusionCount(),
+    buckets: expiryBuckets(p.tip ? { tip: p.tip, excludeHidden: true } : { excludeHidden: true }),
     tips: (
       D().prepare("SELECT DISTINCT tip FROM position ORDER BY tip").all() as { tip: string }[]
     )
@@ -557,6 +563,205 @@ function bucketOf(bestBefore: string | null, daysLeft: number | null): ExpiryBuc
   if (d <= 60) return "d60";
   if (d <= 90) return "d90";
   return "ok";
+}
+
+// ---------- «ГОДЕН ДО»: ПЛОСКИЙ СПИСОК ПАРТИЙ ----------
+
+/**
+ * По какой дате смотрим партию. Переключатель на вкладке меняет только
+ * показываемую колонку и порядок сортировки: корзины срока годности в обоих
+ * режимах считаются по «годен до», иначе «просрочено» потеряло бы смысл.
+ */
+export type ShelfBasis = "best_before" | "manufactured";
+export type ShelfSort = "date" | "name" | "left" | "kg" | "money" | "series";
+
+export interface ShelfParams {
+  basis?: ShelfBasis;
+  /** Уровни дерева как в каталоге: категория -> группа -> вид. */
+  tip?: string;
+  vid?: string;
+  grp?: string;
+  bucket?: ExpiryBucketKey;
+  /** Поиск по названию номенклатуры или номеру серии. */
+  q?: string;
+  sort?: ShelfSort;
+  dir?: "asc" | "desc";
+  limit?: number;
+}
+
+/**
+ * ORDER BY для списка партий. Строки без даты всегда уходят в конец
+ * независимо от направления: «пусто» не должно занимать верх списка.
+ */
+const SHELF_ORDER: Record<ShelfSort, (dir: string, dateCol: string) => string> = {
+  date: (d, c) => `(${c} IS NULL), ${c} ${d}, pos.name ASC`,
+  left: (d) => `(b.best_before IS NULL), b.best_before ${d}, pos.name ASC`,
+  name: (d, c) => `pos.name ${d}, ${c} ASC`,
+  kg: (d) => `b.kg ${d}`,
+  money: (d) => `b.money ${d}`,
+  series: (d) => `(b.series IS NULL OR b.series = ''), b.series ${d}`,
+};
+
+export function shelfReport(p: ShelfParams = {}) {
+  const key = ["shelf", p.basis, p.tip, p.vid, p.grp, p.bucket, p.q, p.sort, p.dir, p.limit].join("|");
+  return cached(key, () => buildShelfReport(p));
+}
+
+function buildShelfReport(p: ShelfParams = {}) {
+  const cur = currentDate();
+  const limit = Math.min(Math.max(p.limit ?? 500, 1), 5000);
+  const basis: ShelfBasis = p.basis === "manufactured" ? "manufactured" : "best_before";
+  const dateCol = basis === "manufactured" ? "b.manufactured" : "b.best_before";
+
+  // Фильтры, общие для списка, итогов и сводки по корзинам. Корзина срока
+  // применяется только к списку и итогам: сводка должна показывать все
+  // корзины, иначе по ней нельзя переключаться.
+  // node:sqlite ругается на именованные параметры, которых нет в запросе,
+  // поэтому @limit добавляется только к выборке строк.
+  const base: string[] = ["b.date = @cur", notExcludedSql()];
+  const bind: Record<string, any> = { cur };
+
+  if (p.tip) {
+    base.push("pos.tip = @tip");
+    bind.tip = p.tip;
+  }
+  if (p.vid) {
+    base.push("pos.vid = @vid");
+    bind.vid = p.vid;
+  }
+  if (p.grp) {
+    base.push("pos.grp = @grp");
+    bind.grp = p.grp;
+  }
+  if (p.q && p.q.trim()) {
+    base.push("(pos.name LIKE @like OR b.series LIKE @like)");
+    bind.like = "%" + p.q.trim() + "%";
+  }
+
+  const withBucket = [...base];
+  if (p.bucket) withBucket.push(BUCKET_SQL[p.bucket]);
+
+  const sort: ShelfSort = SHELF_ORDER[p.sort as ShelfSort] ? (p.sort as ShelfSort) : "date";
+  const dir = p.dir === "desc" ? "DESC" : p.dir === "asc" ? "ASC" : "ASC";
+  const orderBy = SHELF_ORDER[sort](dir, dateCol);
+
+  const JOIN = "FROM batch b JOIN position pos ON pos.position_id = b.position_id";
+
+  const rows = D()
+    .prepare(
+      `SELECT b.position_id AS positionId, pos.name, pos.tip, pos.vid,
+              b.series, b.kg, b.money, b.manager, b.counterparty,
+              b.best_before AS bestBefore, b.manufactured,
+              CAST(julianday(b.best_before) - julianday(@cur) AS INTEGER) AS daysLeft,
+              CAST(julianday(@cur) - julianday(b.manufactured) AS INTEGER) AS ageDays
+       ${JOIN}
+       WHERE ${withBucket.join(" AND ")}
+       ORDER BY ${orderBy}
+       LIMIT @limit`,
+    )
+    .all({ ...bind, limit }) as any[];
+
+  // Итоги считаются по всей выборке, а не по странице: иначе KPI менялись бы
+  // от лимита показа.
+  const totals = D()
+    .prepare(
+      `SELECT COUNT(*) batches, COUNT(DISTINCT b.position_id) positions,
+              COALESCE(SUM(b.kg), 0) kg, COALESCE(SUM(b.money), 0) money,
+              COALESCE(SUM(CASE WHEN ${dateCol} IS NULL THEN b.kg ELSE 0 END), 0) noDateKg
+       ${JOIN} WHERE ${withBucket.join(" AND ")}`,
+    )
+    .get(bind) as { batches: number; positions: number; kg: number; money: number; noDateKg: number };
+
+  const bucketRows = D()
+    .prepare(
+      `SELECT
+        CASE
+          WHEN b.best_before IS NULL THEN 'no_date'
+          WHEN b.best_before < @cur THEN 'overdue'
+          WHEN julianday(b.best_before)-julianday(@cur) <= 30 THEN 'd30'
+          WHEN julianday(b.best_before)-julianday(@cur) <= 60 THEN 'd60'
+          WHEN julianday(b.best_before)-julianday(@cur) <= 90 THEN 'd90'
+          ELSE 'ok'
+        END AS bucket,
+        SUM(b.kg) kg, SUM(b.money) money, COUNT(*) batches
+       ${JOIN} WHERE ${base.join(" AND ")} GROUP BY bucket`,
+    )
+    .all(bind) as any[];
+  const bucketMap = new Map(bucketRows.map((r) => [r.bucket, r]));
+  const buckets = (Object.keys(EXPIRY_LABELS) as ExpiryBucketKey[]).map((b) => {
+    const r = bucketMap.get(b);
+    return {
+      bucket: b,
+      label: EXPIRY_LABELS[b],
+      kg: round(r?.kg ?? 0, 1),
+      money: round(r?.money ?? 0),
+      batches: r?.batches ?? 0,
+    };
+  });
+
+  const tips = (
+    D().prepare("SELECT DISTINCT tip FROM position ORDER BY tip").all() as { tip: string }[]
+  ).map((r) => r.tip);
+  // Значения для выпадающих списков: группы внутри выбранной категории и
+  // виды внутри выбранной группы — те же уровни, что и в каталоге.
+  const vids = p.tip
+    ? (
+        D()
+          .prepare("SELECT DISTINCT vid FROM position WHERE tip = ? ORDER BY vid")
+          .all(p.tip) as { vid: string }[]
+      ).map((r) => r.vid)
+    : [];
+  const grps =
+    p.tip && p.vid
+      ? (
+          D()
+            .prepare("SELECT DISTINCT grp FROM position WHERE tip = ? AND vid = ? ORDER BY grp")
+            .all(p.tip, p.vid) as { grp: string }[]
+        ).map((r) => r.grp)
+      : [];
+
+  return {
+    date: cur,
+    basis,
+    filter: {
+      tip: p.tip ?? null,
+      vid: p.vid ?? null,
+      grp: p.grp ?? null,
+      bucket: p.bucket ?? null,
+      q: p.q ?? null,
+      sort,
+      dir: dir.toLowerCase() as "asc" | "desc",
+    },
+    excluded: exclusionCount(),
+    tips,
+    vids,
+    grps,
+    buckets,
+    totals: {
+      batches: totals.batches,
+      positions: totals.positions,
+      kg: round(totals.kg, 1),
+      money: round(totals.money),
+      noDateKg: round(totals.noDateKg, 1),
+    },
+    truncated: rows.length >= limit,
+    rows: rows.map((r) => ({
+      positionId: r.positionId,
+      name: r.name,
+      tip: r.tip,
+      vid: r.vid,
+      series: r.series,
+      kg: round(r.kg, 3),
+      money: round(r.money),
+      manager: r.manager,
+      counterparty: r.counterparty,
+      bestBefore: r.bestBefore,
+      manufactured: r.manufactured,
+      daysLeft: r.bestBefore ? r.daysLeft : null,
+      ageDays: r.manufactured ? r.ageDays : null,
+      bucket: bucketOf(r.bestBefore, r.daysLeft),
+    })),
+  };
 }
 
 // ---------- COMPETITIVE ----------

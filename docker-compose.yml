@@ -15,9 +15,6 @@ services:
       TZ: ${TZ:-Europe/Moscow}
     volumes:
       - sklad-data:/app/data
-      # Оффлайн-лицензия (подписанная). «Выключить» = заменить этот файл на
-      # выпущенный с --inactive и перезапустить контейнер.
-      - ./ops/license/license.json:/app/license.json:ro
 
 volumes:
   sklad-data:

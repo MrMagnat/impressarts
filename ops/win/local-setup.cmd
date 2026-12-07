@@ -86,7 +86,6 @@ echo [4/4] Creating start.cmd...
 >"start.cmd" echo @echo off
 >>"start.cmd" echo title Impress dashboard
 >>"start.cmd" echo cd /d "%%~dp0"
->>"start.cmd" echo set LICENSE_REQUIRED=false
 >>"start.cmd" echo set PORT=3000
 >>"start.cmd" echo set HOST=0.0.0.0
 >>"start.cmd" echo echo Dashboard: http://localhost:3000

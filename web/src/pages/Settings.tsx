@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api, PriceRow } from "../api";
 import { Card, Loading, Spinner, useAsync } from "../ui";
 import SourceTab from "./SourceTab";
 import StorageTab from "./StorageTab";
 import LogsTab from "./LogsTab";
+import ExclusionsTab from "./ExclusionsTab";
 import { fmtDate, money, moneyFull, weight } from "../format";
 
 const TABS = [
@@ -11,13 +13,23 @@ const TABS = [
   { k: "prices", label: "Цены (₽/кг)" },
   { k: "import", label: "Импорт файлом" },
   { k: "storage", label: "Хранение" },
+  { k: "exclusions", label: "Исключения" },
   { k: "logs", label: "Журнал ошибок" },
   { k: "general", label: "Общие" },
 ] as const;
 type Tab = (typeof TABS)[number]["k"];
 
 export default function Settings() {
-  const [tab, setTab] = useState<Tab>("source");
+  // Вкладка живёт в адресе: на неё ссылается подпись под отчётом «Годен до».
+  const [params, setParams] = useSearchParams();
+  const fromUrl = params.get("tab") as Tab | null;
+  const tab: Tab = TABS.some((t) => t.k === fromUrl) ? (fromUrl as Tab) : "source";
+  const setTab = (k: Tab) => {
+    const next = new URLSearchParams(params);
+    if (k === "source") next.delete("tab");
+    else next.set("tab", k);
+    setParams(next, { replace: true });
+  };
   return (
     <div className="space-y-5">
       <div>
@@ -39,6 +51,7 @@ export default function Settings() {
       {tab === "prices" && <Prices />}
       {tab === "import" && <Import />}
       {tab === "storage" && <StorageTab />}
+      {tab === "exclusions" && <ExclusionsTab />}
       {tab === "logs" && <LogsTab />}
       {tab === "general" && <General />}
     </div>

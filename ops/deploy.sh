@@ -26,7 +26,6 @@ ssh "$SSH_HOST" "mkdir -p '$REMOTE_DIR'"
 rsync -az --delete \
   --exclude 'node_modules' --exclude 'dist' --exclude '.git' \
   --exclude 'data/*.db' --exclude 'data/*.db-*' --exclude 'data/uploads/*' \
-  --exclude 'ops/license/vendor-private.pem' \
   "$HERE/" "$SSH_HOST:$REMOTE_DIR/"
 
 echo "→ Сборка и запуск на сервере"

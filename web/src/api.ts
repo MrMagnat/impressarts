@@ -243,15 +243,6 @@ export interface GeneralSettings {
 }
 
 // ---- endpoints ----
-export interface LicenseState {
-  locked: boolean;
-  reason: string;
-  customer: string | null;
-  exp: number | null;
-  expiresIn: number | null;
-  lastCheck: number | null;
-}
-
 
 // ---- разрезы и сроки годности ----
 export interface TipPoint {
@@ -304,11 +295,72 @@ export interface ExpiryReport {
     sort: ExpirySort;
     dir: "asc" | "desc";
   };
+  /** Сколько позиций убрано из отчёта в Настройках → Исключения. */
+  excluded: number;
   buckets: ExpiryBucket[];
   tips: string[];
   totals: { positions: number; kg: number; money: number; batches: number; overdueKg: number };
   truncated: boolean;
   rows: ExpiryRow[];
+}
+
+// ---- «Годен до»: плоский список партий ----
+/** По какой дате смотрим партию: срок годности или дата изготовления. */
+export type ShelfBasis = "best_before" | "manufactured";
+export type ShelfSort = "date" | "name" | "left" | "kg" | "money" | "series";
+
+export interface ShelfRow {
+  positionId: string;
+  name: string;
+  tip: string;
+  vid: string;
+  series: string | null;
+  kg: number;
+  money: number;
+  manager: string | null;
+  counterparty: string | null;
+  bestBefore: string | null;
+  manufactured: string | null;
+  daysLeft: number | null;
+  ageDays: number | null;
+  bucket: string;
+}
+
+export interface ShelfReport {
+  date: string;
+  basis: ShelfBasis;
+  filter: {
+    tip: string | null;
+    vid: string | null;
+    grp: string | null;
+    bucket: string | null;
+    q: string | null;
+    sort: ShelfSort;
+    dir: "asc" | "desc";
+  };
+  excluded: number;
+  /** Уровни дерева как в каталоге: категория -> группа -> вид. */
+  tips: string[];
+  vids: string[];
+  grps: string[];
+  buckets: ExpiryBucket[];
+  totals: { batches: number; positions: number; kg: number; money: number; noDateKg: number };
+  truncated: boolean;
+  rows: ShelfRow[];
+}
+
+// ---- исключения из отчётов по срокам ----
+export interface ExcludedPosition {
+  id: string;
+  name: string;
+  tip: string;
+  vid: string;
+  at: string;
+}
+export interface Exclusions {
+  total: number;
+  ids: string[];
+  items: ExcludedPosition[];
 }
 
 // ---- источник 1С ----
@@ -437,8 +489,6 @@ export interface BackfillResult {
 }
 
 export const api = {
-  licenseStatus: () => req<LicenseState>("/api/license/status"),
-
   login: (password: string) =>
     req<{ ok: boolean }>("/api/auth/login", { method: "POST", body: JSON.stringify({ password }) }),
   logout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
@@ -515,6 +565,44 @@ export const api = {
     if (p.dir) q.set("dir", p.dir);
     return req<ExpiryReport>("/api/reports/expiry?" + q.toString());
   },
+  shelfReport: (
+    p: {
+      basis?: ShelfBasis;
+      tip?: string;
+      vid?: string;
+      grp?: string;
+      bucket?: string;
+      q?: string;
+      sort?: ShelfSort;
+      dir?: "asc" | "desc";
+      limit?: number;
+    } = {},
+  ) => {
+    const q = new URLSearchParams();
+    if (p.basis) q.set("basis", p.basis);
+    if (p.tip) q.set("tip", p.tip);
+    if (p.vid) q.set("vid", p.vid);
+    if (p.grp) q.set("grp", p.grp);
+    if (p.bucket) q.set("bucket", p.bucket);
+    if (p.q) q.set("q", p.q);
+    if (p.sort) q.set("sort", p.sort);
+    if (p.dir) q.set("dir", p.dir);
+    if (p.limit != null) q.set("limit", String(p.limit));
+    return req<ShelfReport>("/api/reports/shelf?" + q.toString());
+  },
+
+  exclusions: () => req<Exclusions>("/api/settings/exclusions"),
+  setExclusions: (p: { add?: string[]; remove?: string[] }) =>
+    req<{ ok: boolean; added: number; removed: number; total: number }>(
+      "/api/settings/exclusions",
+      { method: "POST", body: JSON.stringify(p) },
+    ),
+  setExclusionScope: (p: { tip: string; vid?: string; grp?: string; excluded: boolean }) =>
+    req<{ ok: boolean; added?: number; removed?: number; total: number }>(
+      "/api/settings/exclusions/scope",
+      { method: "POST", body: JSON.stringify(p) },
+    ),
+
   expiryPdfUrl: (p: { tip?: string; bucket?: string; withinDays?: number } = {}) => {
     const q = new URLSearchParams();
     if (p.tip) q.set("tip", p.tip);

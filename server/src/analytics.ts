@@ -2,6 +2,7 @@ import { db, currentDate, getSetting } from "./db.js";
 import { round, monthKey, addDays, byTipOrder } from "./util.js";
 import { seriesFor, seriesByTip } from "./history.js";
 import { cached } from "./cache.js";
+import { notExcludedSql } from "./exclusions.js";
 
 const D = () => db();
 
@@ -334,10 +335,19 @@ export function searchPositions(q: string, limit = 25) {
 
 // ---------- EXPIRY ----------
 
-export function expiryBuckets(filter: { tip?: string; vid?: string; position_id?: string } = {}) {
+export function expiryBuckets(
+  filter: {
+    tip?: string;
+    vid?: string;
+    position_id?: string;
+    /** Учитывать список исключённых позиций (отчёты по срокам), а не весь склад. */
+    excludeHidden?: boolean;
+  } = {},
+) {
   const cur = currentDate();
   const where: string[] = ["b.date = @cur"];
   const bind: Record<string, any> = { cur };
+  if (filter.excludeHidden) where.push(notExcludedSql());
   if (filter.position_id) {
     where.push("b.position_id = @pid");
     bind.pid = filter.position_id;

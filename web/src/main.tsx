@@ -9,9 +9,9 @@ import Dashboard from "./pages/Dashboard";
 import Catalog from "./pages/Catalog";
 import Reports from "./pages/Reports";
 import Expiry from "./pages/Expiry";
+import ShelfLife from "./pages/ShelfLife";
 import Settings from "./pages/Settings";
 import { Loading } from "./ui";
-import LicenseGate from "./components/LicenseGate";
 
 function Guard({ children }: { children: React.ReactNode }) {
   const { authed } = useAuth();
@@ -34,6 +34,7 @@ const router = createBrowserRouter([
       { path: "catalog", element: <Catalog /> },
       { path: "reports", element: <Reports /> },
       { path: "expiry", element: <Expiry /> },
+      { path: "shelf", element: <ShelfLife /> },
       { path: "settings", element: <Settings /> },
     ],
   },
@@ -41,10 +42,8 @@ const router = createBrowserRouter([
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <LicenseGate>
-      <AuthProvider>
-        <RouterProvider router={router} />
-      </AuthProvider>
-    </LicenseGate>
+    <AuthProvider>
+      <RouterProvider router={router} />
+    </AuthProvider>
   </React.StrictMode>,
 );

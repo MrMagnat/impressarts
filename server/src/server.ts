@@ -24,9 +24,20 @@ import {
   competitive,
   scopeReport,
   expiryReport,
+  shelfReport,
+  EXPIRY_LABELS,
   type ExpiryBucketKey,
   type ExpirySort,
+  type ShelfSort,
 } from "./reports.js";
+import {
+  listExclusions,
+  updateExclusions,
+  exclusionIds,
+  exclusionCount,
+  excludeScope,
+  includeScope,
+} from "./exclusions.js";
 import {
   reportHtml,
   scopeReportHtml,
@@ -45,7 +56,6 @@ import {
 } from "./auth.js";
 import { importExcel } from "./etl/import-excel.js";
 import { ingestSnapshot } from "./etl/ingest.js";
-import { startLicense, licenseStatus, isLocked } from "./license.js";
 import { sourceConfig, saveSourceConfig, fetchSource, parseSource, buildUrl } from "./source.js";
 import {
   runSync,
@@ -112,20 +122,6 @@ await app.register(cookie, {
   secret: process.env.COOKIE_SECRET ?? "sklad-demo-secret-change-me",
 });
 await app.register(multipart, { limits: { fileSize: 100 * 1024 * 1024 } });
-
-// ---------- LICENSE KILL-SWITCH ----------
-app.get("/api/license/status", async () => licenseStatus());
-app.addHook("onRequest", async (req, reply) => {
-  if (!req.url.startsWith("/api/")) return;
-  if (req.url.startsWith("/api/license/status")) return;
-  if (isLocked()) {
-    reply.code(503).send({
-      locked: true,
-      error: "Доступ приостановлен поставщиком ПО. Обратитесь к поставщику.",
-      reason: licenseStatus().reason,
-    });
-  }
-});
 
 // ---------- AUTH ----------
 app.post("/api/auth/login", async (req, reply) => {
@@ -211,6 +207,25 @@ const api = async (app: any) => {
   app.get("/reports/expiry", async (req: any) =>
     expiryReport(expiryParams(req.query as Record<string, string>)),
   );
+
+  /** Плоский список партий для вкладки «Годен до» (с переключателем на «Сделан в»). */
+  app.get("/reports/shelf", async (req: any) => {
+    const q = req.query as Record<string, string>;
+    const limit = parseInt(q.limit ?? "", 10);
+    return shelfReport({
+      basis: q.basis === "manufactured" ? "manufactured" : "best_before",
+      tip: q.tip || undefined,
+      vid: q.vid || undefined,
+      grp: q.grp || undefined,
+      bucket: Object.hasOwn(EXPIRY_LABELS, q.bucket ?? "")
+        ? (q.bucket as ExpiryBucketKey)
+        : undefined,
+      q: q.q || undefined,
+      sort: (q.sort as ShelfSort) || undefined,
+      dir: q.dir === "asc" || q.dir === "desc" ? q.dir : undefined,
+      limit: Number.isFinite(limit) ? limit : undefined,
+    });
+  });
 
   app.get("/reports/competitive", async (req: any) => {
     const q = req.query as Record<string, string>;
@@ -360,6 +375,40 @@ const api = async (app: any) => {
     }
     if (b.password) setSetting("password", String(b.password));
     return { ok: true };
+  });
+
+  // ---------- ИСКЛЮЧЕНИЯ ИЗ ОТЧЁТОВ ПО СРОКАМ ----------
+
+  /** Список исключённых позиций + их идентификаторы для галочек в дереве. */
+  app.get("/settings/exclusions", async () => ({
+    total: exclusionCount(),
+    ids: exclusionIds(),
+    items: listExclusions(),
+  }));
+
+  /** Добавить и/или убрать позиции из списка. */
+  app.post("/settings/exclusions", async (req: any, reply: any) => {
+    const b = req.body ?? {};
+    const toArray = (v: any): string[] =>
+      Array.isArray(v) ? v.map(String).filter(Boolean) : v ? [String(v)] : [];
+    const add = toArray(b.add);
+    const remove = toArray(b.remove);
+    if (!add.length && !remove.length) {
+      return reply.code(400).send({ error: "Нечего менять: передайте add и/или remove" });
+    }
+    return { ok: true, ...updateExclusions(add, remove) };
+  });
+
+  /** Исключить или вернуть целиком ветку дерева: категорию, группу или вид. */
+  app.post("/settings/exclusions/scope", async (req: any, reply: any) => {
+    const b = req.body ?? {};
+    if (!b.tip) return reply.code(400).send({ error: "Укажите категорию номенклатуры" });
+    const tip = String(b.tip);
+    const vid = b.vid ? String(b.vid) : undefined;
+    const grp = b.grp ? String(b.grp) : undefined;
+    return b.excluded === false
+      ? { ok: true, ...includeScope(tip, vid, grp) }
+      : { ok: true, ...excludeScope(tip, vid, grp) };
   });
 
   // ---------- ИСТОЧНИК 1С ----------
@@ -540,7 +589,6 @@ if (fs.existsSync(WEB_DIST)) {
   );
 }
 
-await startLicense((m) => app.log.info(m));
 startSync((m) => app.log.info(m));
 
 app
